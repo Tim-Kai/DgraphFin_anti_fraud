@@ -34,6 +34,12 @@ def add_missing_value_flag_sum_feature(x: Tensor, feat_names: list):
     return feat_names, torch.cat((x, count_minus_one), dim=1)
 
 
+def fill_missing_value(x: Tensor, feat_names: list):
+    x = x.clone()
+    x[x == -1] = 0
+    return feat_names, x
+
+
 '''
 Edge Features
 ''' 
@@ -216,6 +222,14 @@ def add_one_hop_neighbor_background_features(x, y, edge_index, feat_names):
     
     return feat_names, x
 
+def cos_sim_sum(x: Tensor, edge_index: Tensor, feat_names: list):
+    row, col = edge_index
+    sim = F.cosine_similarity(x[row], x[col], dim=1, eps=1e-8)
+    sim_sum = scatter(sim, row, dim=0, dim_size=x.size(0), reduce="sum")
+    feat_names += ['cos_sim_sum']
+    return feat_names, torch.cat([x, sim_sum.unsqueeze(1)], dim=1)
+
+
 def to_undirected(edge_index, edge_attr, edge_timestamp):
 
     row, col = edge_index
@@ -227,7 +241,34 @@ def to_undirected(edge_index, edge_attr, edge_timestamp):
     return edge_index, edge_attr, edge_timestamp
 
 def data_process():
-    dataset = DGraphFin(root='./dataset/', name='DGraphFin',) # transform=T.ToSparseTensor()
+    import os, shutil
+    from c2net.context import prepare
+    #初始化导入数据集和预训练模型到容器内
+    c2net_context = prepare()
+    #获取数据集路径
+    xinye_dgraph_path = c2net_context.dataset_path+"/"+"xinye-dgraph"
+
+    # 转移数据到codepath
+    #src_dir = os.path.join(xinye_dgraph_path, 'dataset', 'DGraphFin', 'raw')
+    src_dir=xinye_dgraph_path
+    codePath = c2net_context.code_path
+    dst_dir = codePath + '/DgraphFin_anti_fraud'#.lower()  ！！官方文档错误！！以后项目名都不要lower!!
+    dst_dir = os.path.join(dst_dir, 'dataset', 'DGraphFin', 'raw')
+
+    if not os.path.exists(dst_dir):
+        os.makedirs(dst_dir, exist_ok=True)
+        print('path not exists. desired director created')
+    src_file = os.path.join(src_dir, 'dgraphfin.npz')
+    dst_file = os.path.join(dst_dir, 'dgraphfin.npz')
+    if not os.path.isfile(src_file):
+        raise FileNotFoundError(f"源文件不存在: {src_file}")
+    try:
+        shutil.copy2(src_file,dst_file)
+    except Exception as e:
+        print(f'复制失败：{e}')
+        raise
+
+    dataset = DGraphFin(root=os.path.join(codePath,'DgraphFin_anti_fraud', 'dataset'), name='DGraphFin',) # transform=T.ToSparseTensor()
     data = dataset[0]
     
     split_idx = {'train':data.train_mask, 'valid':data.valid_mask, 'test':data.test_mask}
@@ -241,7 +282,9 @@ def data_process():
         data.edge_attr,
         # data.edge_timestamp,
     )
-    edge_timestamp = np.load('dataset/DGraphFin/raw/DGraphFin/dgraphfinv2_edge_timestamp.npy')
+
+    edge_timestamp_path=os.path.join(xinye_dgraph_path, "dgraphfinv2_edge_timestamp.npy")
+    edge_timestamp = np.load(edge_timestamp_path)
     # node_timestamp = np.load('dataset/DGraphFin/raw/DGraphFin/dgraphfinv2_node_timestamp.npy')
     
     edge_timestamp = torch.Tensor(edge_timestamp)
@@ -251,11 +294,13 @@ def data_process():
     # data process
     feat_names, x = add_degree_features(x, edge_index, feat_names)
     feat_names, x = add_missing_value_flag_sum_feature(x, feat_names)
+    feat_names, x = fill_missing_value(x, feat_names)
     feat_names, x = add_feature_num_unique_edge_attrs(x, edge_index, edge_attr, feat_names)
     feat_names, x = add_edge_attr_sum_feature(x, edge_index, edge_attr, feat_names)
     feat_names, x = add_edge_timestamp_features(x, edge_index, edge_attr, edge_timestamp, feat_names)
     feat_names, x = add_one_hop_neighbor_feature_statistics(x, edge_index, feat_names)
     feat_names, x = add_one_hop_neighbor_background_features(x, y, edge_index, feat_names)
+    feat_names, x = cos_sim_sum(x, edge_index, feat_names)
     # data.x = x
     # data.edge_timestamp = torch.Tensor(edge_timestamp)
     
@@ -278,8 +323,53 @@ def data_process():
         data.y = data.y.squeeze(1)
     
     print('data process over.')
-    
+
     return data
+
+
+def get_xgb_features():
+    """适合表格模型 XGBoost 的独立特征集。
+
+    只保留与图消息传递无关、逐样本独立可用的特征：
+    原始17维 + 入度/出度2 + 缺失计数1 + 边属性均值3 + 边属性one-hot计数33 + 时间戳统计12 = 68维。
+    剔除：1-hop邻居统计(51)、邻居标签比例(8，含标签泄漏)、cos_sim_sum(1)。
+    """
+    import os, shutil
+    from c2net.context import prepare
+    c2net_context = prepare()
+    xinye_dgraph_path = c2net_context.dataset_path + "/" + "xinye-dgraph"
+    codePath = c2net_context.code_path
+    dst_dir = os.path.join(codePath, 'DgraphFin_anti_fraud', 'dataset', 'DGraphFin', 'raw')
+    if not os.path.exists(dst_dir):
+        os.makedirs(dst_dir, exist_ok=True)
+    src_file = os.path.join(xinye_dgraph_path, 'dgraphfin.npz')
+    dst_file = os.path.join(dst_dir, 'dgraphfin.npz')
+    if not os.path.isfile(src_file):
+        raise FileNotFoundError(f"源文件不存在: {src_file}")
+    shutil.copy2(src_file, dst_file)
+
+    dataset = DGraphFin(root=os.path.join(codePath, 'DgraphFin_anti_fraud', 'dataset'), name='DGraphFin')
+    data = dataset[0]
+
+    feat_names = [f'feat{i}' for i in range(17)]
+    edge_index, edge_attr = data.edge_index, data.edge_attr
+
+    edge_timestamp_path = os.path.join(xinye_dgraph_path, "dgraphfinv2_edge_timestamp.npy")
+    edge_timestamp = np.load(edge_timestamp_path)
+    edge_timestamp = torch.Tensor(edge_timestamp)
+
+    x = data.x
+    y = data.y
+
+    feat_names, x = add_degree_features(x, edge_index, feat_names)
+    feat_names, x = add_missing_value_flag_sum_feature(x, feat_names)
+    feat_names, x = fill_missing_value(x, feat_names)
+    feat_names, x = add_feature_num_unique_edge_attrs(x, edge_index, edge_attr, feat_names)
+    feat_names, x = add_edge_attr_sum_feature(x, edge_index, edge_attr, feat_names)
+    feat_names, x = add_edge_timestamp_features(x, edge_index, edge_attr, edge_timestamp, feat_names)
+
+    print(f'xgb features over, x.shape = {list(x.shape)}')
+    return x, feat_names
 
 
 

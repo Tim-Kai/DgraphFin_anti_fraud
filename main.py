@@ -1,3 +1,6 @@
+import os
+os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+
 import argparse
 import os
 import random
@@ -56,14 +59,20 @@ def train(model, data, optimizer):
 
 
 @torch.no_grad()
-def test(model, data):
+def inference(model, data, seq, batch_size):
     model.eval()
-    out = model(
-        data.x, data.edge_index, data.edge_attr, data.edge_timestamp, data.edge_direct,
-    )
-
-    y_pred = out.exp()
-    return y_pred
+    out = torch.empty(data.x.size(0), 2, device="cpu")  # 存概率，放 CPU
+    for i in range(0, seq.size(0), batch_size):
+        batch_idx = seq[i:i + batch_size]
+        nodeandneighbor, edge_index, node_map, mask = k_hop_subgraph(
+            batch_idx, 3, data.edge_index, relabel_nodes=True,
+            num_nodes=data.x.size(0))
+        out_sub = model(
+            data.x[nodeandneighbor], edge_index,
+            data.edge_attr[mask], data.edge_timestamp[mask], data.edge_direct[mask],
+        )
+        out[batch_idx.cpu()] = out_sub[node_map].exp().cpu()
+    return out
 
 
 def main():
@@ -73,8 +82,12 @@ def main():
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--epochs", type=int, default=1000)
     parser.add_argument("--hiddens", type=int, default=256)
-    parser.add_argument("--layers", type=int, default=4)
+    parser.add_argument("--layers", type=int, default=3)
     parser.add_argument("--dropout", type=float, default=0.2)
+
+    parser.add_argument("--eval-every", type=int, default=10)
+    parser.add_argument("--patience", type=int, default=20)
+    parser.add_argument("--infer-batch", type=int, default=8192)
 
     args = parser.parse_args()
     print(args)
@@ -115,43 +128,68 @@ def main():
     print(f"Model {args.model} initialized")
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.003, weight_decay=1e-5)
     best_auc = 0.0
+    best_epoch = 0
+    patience_counter = 0
     evaluator = Evaluator("auc")
     y_train, y_valid, y_test = data.y[data.train_mask], data.y[data.valid_mask], data.y[data.test_mask]
+    
+    eval_seq = torch.arange(data.x.size(0), device=device)
     for epoch in range(1, args.epochs + 1):
         loss = train(model, data, optimizer)
-        out = test(model, data)
-        preds_train, preds_valid, preds_test = out[data.train_mask], out[data.valid_mask], out[data.test_mask]
-        train_auc = evaluator.eval(y_train, preds_train)["auc"]
-        valid_auc = evaluator.eval(y_valid, preds_valid)["auc"]
-        test_auc = evaluator.eval(y_test, preds_test)["auc"]
 
-        if valid_auc >= best_auc:
-            best_auc = valid_auc
-            torch.save(model.state_dict(), model_dir + "model.pt")
-            preds = out[data.test_mask].cpu().numpy()
-        print(
-            f"Epoch: {epoch:02d}, "
-            f"Loss: {loss:.4f}, "
-            f"Train: {train_auc:.2%}, "
-            f"Valid: {valid_auc:.2%},"
-            f"Test: {test_auc:.4%},"
-            f"Best: {best_auc:.4%},"
-        )
+        if epoch % args.eval_every == 0 or epoch == args.epochs:
+            out = inference(model, data, eval_seq, args.infer_batch)
+            preds_train = out[data.train_mask.cpu()]
+            preds_valid = out[data.valid_mask.cpu()]
+            preds_test = out[data.test_mask.cpu()]
+            train_auc = evaluator.eval(y_train, preds_train)["auc"]
+            valid_auc = evaluator.eval(y_valid, preds_valid)["auc"]
+            test_auc = evaluator.eval(y_test, preds_test)["auc"]
+
+            if valid_auc > best_auc:
+                best_auc = valid_auc
+                best_epoch = epoch
+                patience_counter = 0
+                from c2net.context import prepare
+                c2net_context = prepare()
+                outputPath = c2net_context.output_path
+                torch.save(model.state_dict(), outputPath + "model.pt")
+                preds = preds_test.cpu().numpy()
+            else:
+                patience_counter += 1
+            print(
+                f"Epoch: {epoch:02d}, "
+                f"Loss: {loss:.4f}, "
+                f"Train: {train_auc:.2%}, "
+                f"Valid: {valid_auc:.2%},"
+                f"Test: {test_auc:.4%},"
+                f"Best: {best_auc:.4%},"
+            )
+            if patience_counter >= args.patience:
+                print(f"Early stopping at epoch {epoch}: no improvement for "
+                      f"{args.patience} evals, best epoch {best_epoch}")
+                break
+        else:
+            print(f"Epoch: {epoch:02d}, Loss: {loss:.4f}")
 
 
-    model.load_state_dict(torch.load(model_dir + "model.pt"))
-    out = test(model, data)
-    preds = out[data.test_mask].cpu().numpy()
-    
+    model.load_state_dict(torch.load(outputPath + "model.pt"))
+    out = inference(model, data, eval_seq, args.infer_batch)
+    preds = out[data.test_mask.cpu()].numpy()
+
     test_auc = evaluator.eval(data.y[data.test_mask], preds)["auc"]
     print(f"Sage test_auc: {test_auc}")
     
     print('Now fitting XGBoost.')
     xgb_preds = get_xgb_pred()
     
-    final_auc = evaluator.eval(data.y[data.test_mask], (preds + xgb_preds) / 2)["auc"]
+    final_auc = evaluator.eval(data.y[data.test_mask], 0.3*preds + 0.7*xgb_preds)["auc"]
     print(f"final auc: {final_auc}")
 
 
 if __name__ == "__main__":
     main()
+    from c2net.context import prepare, upload_output
+    c2net_context = prepare()
+    outputPath = c2net_context.output_path
+    upload_output()

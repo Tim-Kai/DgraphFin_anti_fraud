@@ -5,7 +5,11 @@ import shutil
 
 
 def prepare_folder(name, model_name):
-    model_dir = f'./model_results/{name}/{model_name}'
+    from c2net.context import upload_output, prepare
+    c2net_context = prepare()
+    outputPath = c2net_context.output_path
+    outputPath=str(outputPath)
+    model_dir = f'outputPath/model_results/{name}/{model_name}'
    
     if os.path.exists(model_dir):
         shutil.rmtree(model_dir)

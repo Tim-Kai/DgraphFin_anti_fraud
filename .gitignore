@@ -1,0 +1,35 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Dataset
+dataset/
+*.npz
+
+# Archives
+*.zip
+
+# Model checkpoints
+*.pt
+*.pth
+*.ckpt
+
+# Training outputs
+runs/
+checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+.env
+
+# IDE
+.vscode/
+.idea/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# System
+.DS_Store
+Thumbs.db

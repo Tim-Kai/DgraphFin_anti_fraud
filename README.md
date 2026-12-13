@@ -1,25 +1,14 @@
-# DGraph Anti-Fraud
+# DgraphFin_anti_fraud
 
-This project is a anti-fraud system on the dataset DGraph provided by Finvolution Group.
+reproduce repo DgraphFin_anti_fraud-main on OpenI Community (https://openi.pcl.ac.cn).
+
 
 ## Environment
 
-- torch
-- PyG
+GPU: NVIDIA Tesla A100
 
-## Training
+PyTorch 2.5.1 + Cuda 12.4
 
-Please download the dataset file on our [website](http://dgraph.xinye.com) and place it under the folder `'./dataset/DGraphFin/raw'`.  
+pip install torch_geometric; 
 
-To train the model, run the following command:
-
-```
-python main.py
-```
-
-**Result: AUC 0.854**
-
-GPU: NVIDIA RTX A6000
-
-
-
+pip install pyg_lib torch_scatter torch_sparse torch_cluster torch_spline_conv -f https://data.pyg.org/whl/torch-2.5.1+cu124.html
